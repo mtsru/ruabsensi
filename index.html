@@ -73,6 +73,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx-js-style@1.2.0/dist/xlsx.bundle.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
 
@@ -956,7 +957,7 @@
     const firebaseConfig = {
 		apiKey: "AIzaSyCjkuuy2xmQsDCIxYWgFQOLaRsDok_AYe8",
   		authDomain: "absengurumtsru.firebaseapp.com",
-  		projectId: "absengurumtsru",
+	  	projectId: "absengurumtsru",
   		storageBucket: "absengurumtsru.firebasestorage.app",
   		messagingSenderId: "645674327622",
   		appId: "1:645674327622:web:d0e619a4f6ade57864f447"
@@ -1164,6 +1165,41 @@
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#039;');
+    }
+
+    function sortTeachersByCode(teachers = []) {
+      return [...teachers].sort((a, b) => {
+        const codeA = String(a?.kode_guru || '').trim();
+        const codeB = String(b?.kode_guru || '').trim();
+
+        if (!codeA && !codeB) return String(a?.nama_lengkap || '').localeCompare(String(b?.nama_lengkap || ''), 'id', { sensitivity: 'base' });
+        if (!codeA) return 1;
+        if (!codeB) return -1;
+
+        const codeOrder = codeA.localeCompare(codeB, 'id', { numeric: true, sensitivity: 'base' });
+        if (codeOrder !== 0) return codeOrder;
+
+        return String(a?.nama_lengkap || '').localeCompare(String(b?.nama_lengkap || ''), 'id', { sensitivity: 'base' });
+      });
+    }
+
+    function getSubjectInputOrder(subject, fallbackIndex = 0) {
+      const order = Number(subject?.urutan_input);
+      return Number.isFinite(order) && order > 0 ? order : fallbackIndex + 1;
+    }
+
+    function sortSubjectsByInputOrder(subjects = []) {
+      return subjects
+        .map((subject, index) => ({ subject, index, order: getSubjectInputOrder(subject, index) }))
+        .sort((a, b) => a.order - b.order || a.index - b.index)
+        .map(item => item.subject);
+    }
+
+    function getNextSubjectInputOrder() {
+      return state.subjects.reduce(
+        (maxOrder, subject, index) => Math.max(maxOrder, getSubjectInputOrder(subject, index)),
+        0
+      ) + 1;
     }
 
     function startButtonLoading(button, loadingText = 'Menyimpan...') {
@@ -5023,7 +5059,7 @@
 
       function getFilteredTeachers() {
         const q = (state.teacherSearch || state.searchGlobal || '').trim().toLowerCase();
-        return state.teachers.filter(t => {
+        return sortTeachersByCode(state.teachers.filter(t => {
           const matchStatus = state.teacherFilterStatus === 'all' || t.status === state.teacherFilterStatus;
           const matchQuery = !q ||
             (t.nama_lengkap || '').toLowerCase().includes(q) ||
@@ -5032,7 +5068,7 @@
             (t.nuptk || '').toLowerCase().includes(q) ||
             (t.nip_nuptk || '').toLowerCase().includes(q);
           return matchStatus && matchQuery;
-        });
+        }));
       }
 
       function updateTableContent() {
@@ -5621,6 +5657,43 @@
       return ws;
     }
 
+    function injectFrozenHeaderIntoWorksheetXml(xml) {
+      const freezeMarkup = '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/>';
+      const sheetViewsMarkup = `<sheetViews><sheetView workbookViewId="0">${freezeMarkup}</sheetView></sheetViews>`;
+
+      if (/<sheetViews\b[\s\S]*?<\/sheetViews>/.test(xml)) {
+        return xml.replace(/<sheetViews\b[\s\S]*?<\/sheetViews>/, sheetViewsMarkup);
+      }
+
+      return xml.replace(/(<dimension\b[^>]*\/>)\s*/, `$1${sheetViewsMarkup}`);
+    }
+
+    async function downloadWorkbookWithFrozenHeaders(workbook, filename, frozenSheetIndexes = [0]) {
+      if (!window.JSZip) throw new Error('Library freeze pane belum siap.');
+
+      const workbookData = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+      const zip = await window.JSZip.loadAsync(workbookData);
+
+      for (const sheetIndex of frozenSheetIndexes) {
+        const sheetPath = `xl/worksheets/sheet${Number(sheetIndex) + 1}.xml`;
+        const sheetFile = zip.file(sheetPath);
+        if (!sheetFile) continue;
+
+        const sheetXml = await sheetFile.async('string');
+        zip.file(sheetPath, injectFrozenHeaderIntoWorksheetXml(sheetXml));
+      }
+
+      const outputBlob = await zip.generateAsync({ type: 'blob' });
+      const downloadUrl = URL.createObjectURL(outputBlob);
+      const anchor = document.createElement('a');
+      anchor.href = downloadUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+    }
+
     function buildGuideAndReferenceSheet(title, subtitle, guideRows, refSections = []) {
       const aoa = [
         [title, '', '', ''],
@@ -5816,7 +5889,7 @@
 
       if (window.lucide) lucide.createIcons();
 
-      document.getElementById('btn-dl-teacher-template').onclick = () => {
+      document.getElementById('btn-dl-teacher-template').onclick = async () => {
         if (!window.XLSX) {
           showToast('Library Excel belum siap.', 'error');
           return;
@@ -5873,8 +5946,13 @@
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template_Guru');
         XLSX.utils.book_append_sheet(wb, wsGuide, 'Petunjuk_&_Referensi');
-        XLSX.writeFile(wb, 'Template_Impor_Data_Guru.xlsx');
-        showToast('Template Excel Data Guru berhasil diunduh.', 'success');
+        try {
+          await downloadWorkbookWithFrozenHeaders(wb, 'Template_Impor_Data_Guru.xlsx', [0]);
+          showToast('Template Excel Data Guru berhasil diunduh.', 'success');
+        } catch (error) {
+          console.error('Gagal menambahkan freeze pane pada template data guru:', error);
+          showToast('Template gagal dibuat. Periksa koneksi internet lalu coba lagi.', 'error');
+        }
       };
 
       document.getElementById('input-teacher-excel-file').onchange = (e) => {
@@ -6027,7 +6105,7 @@
 
       function getFilteredSubjects() {
         const q = (state.subjectSearch || state.searchGlobal || '').trim().toLowerCase();
-        return state.subjects.filter(s => {
+        return sortSubjectsByInputOrder(state.subjects).filter(s => {
           return !q ||
             (s.kode_mapel || '').toLowerCase().includes(q) ||
             (s.nama_mapel || '').toLowerCase().includes(q);
@@ -6141,7 +6219,17 @@
           </div>
 
           <div class="bg-white rounded-2xl sm:rounded-3xl p-4 sm:p-6 shadow-sm border border-[#E2E8F0] space-y-3.5 sm:space-y-4">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="btn-subject-download-template" class="px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-white border border-[#BFDBFE] text-[#2563EB] hover:bg-[#EFF6FF] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition shrink-0">
+                  <i data-lucide="download" class="w-4 h-4 shrink-0"></i>
+                  <span>Template Excel</span>
+                </button>
+                <button id="btn-subject-import-excel" class="px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-[#F59E0B] hover:bg-[#D97706] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition shrink-0">
+                  <i data-lucide="file-up" class="w-4 h-4 shrink-0"></i>
+                  <span>Impor Excel</span>
+                </button>
+              </div>
               <button id="btn-add-subject" class="px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-1.5 shadow-sm active:scale-95 transition shrink-0">
                 <i data-lucide="plus" class="w-4 h-4 shrink-0"></i>
                 <span>Tambah Mapel</span>
@@ -6233,9 +6321,19 @@
           const stopLoading = startButtonLoading(e.submitter || e.currentTarget.querySelector('button[type="submit"]'));
           try {
             if (sub) {
-              await dbAdapter.setDocument('subjects', sub.id, { kode_mapel, nama_mapel, status });
+              await dbAdapter.setDocument('subjects', sub.id, {
+                kode_mapel,
+                nama_mapel,
+                status,
+                urutan_input: getSubjectInputOrder(sub, state.subjects.indexOf(sub))
+              });
             } else {
-              await dbAdapter.addDocument('subjects', { kode_mapel, nama_mapel, status });
+              await dbAdapter.addDocument('subjects', {
+                kode_mapel,
+                nama_mapel,
+                status,
+                urutan_input: getNextSubjectInputOrder()
+              });
             }
             await recordAuditLog({ aksi: sub ? 'UPDATE_SUBJECT' : 'CREATE_SUBJECT', entitas: 'subjects', target_id: kode_mapel, detail_perubahan: `${kode_mapel} - ${nama_mapel}` });
             closeModal();
@@ -6247,7 +6345,200 @@
         };
       };
 
+      const downloadSubjectTemplate = async () => {
+        if (!window.XLSX) {
+          showToast('Library Excel belum siap.', 'error');
+          return;
+        }
+
+        const headers = ['kode_mapel', 'nama_mapel', 'status'];
+        const sampleRows = [
+          ['MTK', 'Matematika Wajib', 'aktif'],
+          ['BIN', 'Bahasa Indonesia', 'aktif']
+        ];
+        const wsTemplate = buildStyledExcelSheet(headers, sampleRows, {
+          colWidths: [18, 34, 14],
+          textCols: [0, 2],
+          centerCols: [0, 2],
+          extraBlankRows: 20
+        });
+
+        const guideRows = [
+          ['kode_mapel', 'WAJIB', 'MTK', 'Kode unik mata pelajaran. Tidak boleh sama dengan mapel lain.'],
+          ['nama_mapel', 'WAJIB', 'Matematika Wajib', 'Nama mata pelajaran yang akan ditampilkan di aplikasi.'],
+          ['status', 'Opsional', 'aktif / nonaktif', 'Isi "aktif" atau "nonaktif". Jika kosong, otomatis diisi "aktif".']
+        ];
+        const existingSubjectRows = sortSubjectsByInputOrder(state.subjects).map((s, idx) => [
+          String(idx + 1),
+          s.kode_mapel || '-',
+          s.nama_mapel || '-',
+          (s.status || 'aktif').toUpperCase()
+        ]);
+        const wsGuide = buildGuideAndReferenceSheet(
+          'PANDUAN PENGISIAN TEMPLATE MATA PELAJARAN',
+          'Isi data pada Sheet "Template_Mapel" mulai baris ke-2. Hapus atau timpa baris contoh sebelum mengunggah.',
+          guideRows,
+          [{
+            title: `REFERENSI KODE MAPEL YANG SUDAH TERDAFTAR (${existingSubjectRows.length} Mapel — Hindari Duplikasi Kode)`,
+            headers: ['No.', 'Kode Mapel Terpakai', 'Nama Mata Pelajaran', 'Status'],
+            rows: existingSubjectRows
+          }]
+        );
+
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template_Mapel');
+        XLSX.utils.book_append_sheet(wb, wsGuide, 'Petunjuk_&_Referensi');
+        try {
+          await downloadWorkbookWithFrozenHeaders(wb, 'Template_Impor_Data_Mapel.xlsx', [0]);
+          showToast('Template Excel mata pelajaran berhasil diunduh.', 'success');
+        } catch (error) {
+          console.error('Gagal membuat template mata pelajaran:', error);
+          showToast('Template gagal dibuat. Periksa koneksi internet lalu coba lagi.', 'error');
+        }
+      };
+
+      const openSubjectExcelImportModal = () => {
+        let validatedRows = [];
+
+        openModal(`
+          <div class="p-6">
+            <div class="flex items-center justify-between mb-4 pb-3 border-b border-[#E2E8F0]">
+              <div>
+                <h3 class="text-lg font-extrabold text-[#0F172A]">Impor Data Mata Pelajaran</h3>
+                <p class="text-xs text-[#64748B] mt-1">Gunakan template Excel agar urutan mapel mengikuti urutan baris input.</p>
+              </div>
+              <button type="button" onclick="closeModal()" class="p-2 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#64748B] hover:text-[#0F172A] transition" aria-label="Tutup"><i data-lucide="x" class="w-4 h-4"></i></button>
+            </div>
+
+            <div class="p-4 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] mb-4">
+              <p class="text-xs text-[#475569]">Kolom wajib: <span class="font-bold text-[#2563EB]">kode_mapel</span> dan <span class="font-bold text-[#2563EB]">nama_mapel</span>. Kode yang sudah terdaftar atau berulang dalam file akan dilewati.</p>
+            </div>
+
+            <div class="mb-4">
+              <label class="block text-xs font-bold text-[#475569] mb-1.5">Pilih File Excel (.xlsx / .xls)</label>
+              <input id="input-subject-excel-file" type="file" accept=".xlsx,.xls" class="w-full text-xs text-[#475569] file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[#2563EB] file:text-white hover:file:bg-[#1D4ED8] cursor-pointer" />
+            </div>
+
+            <div id="subject-import-preview-area" class="space-y-3">
+              <div class="flex justify-end pt-2 border-t border-[#E2E8F0] mt-4">
+                <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-xs font-bold text-[#475569] transition">Batal</button>
+              </div>
+            </div>
+          </div>
+        `, 'max-w-3xl');
+
+        if (window.lucide) lucide.createIcons();
+
+        document.getElementById('input-subject-excel-file').onchange = (e) => {
+          const file = e.target.files[0];
+          if (!file) return;
+          const reader = new FileReader();
+          reader.onload = (evt) => {
+            try {
+              const wb = XLSX.read(evt.target.result, { type: 'binary' });
+              const sheet = wb.Sheets[wb.SheetNames[0]];
+              const rawJsonAll = XLSX.utils.sheet_to_json(sheet, { defval: '' });
+              const rawJson = rawJsonAll.filter(r => Object.values(r).some(v => String(v ?? '').trim() !== ''));
+              const previewArea = document.getElementById('subject-import-preview-area');
+
+              if (rawJson.length === 0) {
+                previewArea.innerHTML = `<p class="text-xs text-rose-600 font-bold">File Excel kosong atau belum ada baris data yang diisi.</p>`;
+                return;
+              }
+
+              const firstKeys = Object.keys(normalizeExcelRowKeys(rawJson[0]));
+              if (!firstKeys.includes('kode_mapel') || !firstKeys.includes('nama_mapel')) {
+                previewArea.innerHTML = `<div class="p-3 rounded-xl bg-rose-50 text-rose-700 text-xs font-bold">Struktur kolom tidak sesuai! Wajib memiliki kolom: <code>kode_mapel</code> dan <code>nama_mapel</code>.</div>`;
+                return;
+              }
+
+              const seenCodes = new Set(state.subjects.map(s => String(s.kode_mapel || '').trim().toUpperCase()).filter(Boolean));
+              validatedRows = rawJson.map((rawRow, idx) => {
+                const row = normalizeExcelRowKeys(rawRow);
+                const kode = String(row.kode_mapel || '').trim().toUpperCase();
+                const nama = String(row.nama_mapel || '').trim();
+                const status = String(row.status || 'aktif').trim().toLowerCase() === 'nonaktif' ? 'nonaktif' : 'aktif';
+                let error = '';
+                if (!kode || !nama) error = 'Kode & nama wajib diisi';
+                else if (seenCodes.has(kode)) error = `Duplikasi kode (${kode})`;
+                else seenCodes.add(kode);
+                return { rowNum: idx + 2, kode, nama, status, valid: !error, error };
+              });
+
+              const validCount = validatedRows.filter(r => r.valid).length;
+              const invalidCount = validatedRows.length - validCount;
+              previewArea.innerHTML = `
+                <div class="flex items-center justify-between text-xs font-bold">
+                  <span>Pratinjau Data (${validatedRows.length} baris)</span>
+                  <div class="flex gap-2">
+                    <span class="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700">Valid: ${validCount}</span>
+                    <span class="px-2.5 py-1 rounded-full bg-rose-100 text-rose-700">Gagal/Duplikat: ${invalidCount}</span>
+                  </div>
+                </div>
+                <div class="max-h-56 overflow-auto border border-[#E2E8F0] rounded-2xl">
+                  <table class="w-full text-left text-xs min-w-[520px]">
+                    <thead class="bg-[#F8FAFC] text-[11px] font-bold text-[#94A3B8] whitespace-nowrap">
+                      <tr><th class="p-2.5">Baris</th><th class="p-2.5">Kode</th><th class="p-2.5">Nama Mata Pelajaran</th><th class="p-2.5">Status</th><th class="p-2.5">Validasi</th></tr>
+                    </thead>
+                    <tbody class="divide-y divide-[#E2E8F0]">
+                      ${validatedRows.map(r => `
+                        <tr>
+                          <td class="p-2.5">${r.rowNum}</td>
+                          <td class="p-2.5 font-bold">${escapeHtml(r.kode)}</td>
+                          <td class="p-2.5">${escapeHtml(r.nama)}</td>
+                          <td class="p-2.5">${r.status.toUpperCase()}</td>
+                          <td class="p-2.5">${r.valid ? '<span class="text-emerald-600 font-bold">Siap Impor</span>' : `<span class="text-rose-600 font-bold">${escapeHtml(r.error)}</span>`}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+                <div class="flex justify-end gap-2 pt-2 border-t border-[#E2E8F0]">
+                  <button type="button" onclick="closeModal()" class="px-4 py-2.5 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] text-xs font-bold text-[#475569] transition">Batal</button>
+                  <button id="btn-confirm-subject-import" ${validCount === 0 ? 'disabled' : ''} class="px-5 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-[#E2E8F0] text-white text-xs font-bold transition shadow-sm">Konfirmasi Impor (${validCount} Mapel Valid)</button>
+                </div>
+              `;
+
+              const btnConfirm = document.getElementById('btn-confirm-subject-import');
+              if (btnConfirm) {
+                btnConfirm.onclick = async () => {
+                  const stopLoading = startButtonLoading(btnConfirm, 'Mengimpor...');
+                  try {
+                    const toInsert = validatedRows.filter(r => r.valid);
+                    let nextOrder = getNextSubjectInputOrder();
+                    for (const item of toInsert) {
+                      await dbAdapter.addDocument('subjects', {
+                        kode_mapel: item.kode,
+                        nama_mapel: item.nama,
+                        status: item.status,
+                        urutan_input: nextOrder++
+                      });
+                    }
+                    await recordAuditLog({
+                      aksi: 'IMPORT_SUBJECTS_EXCEL',
+                      entitas: 'subjects',
+                      target_id: 'BATCH',
+                      detail_perubahan: `Impor massal mata pelajaran: ${toInsert.length} berhasil, ${invalidCount} dilewati`
+                    });
+                    closeModal();
+                    showToast(`Impor selesai: ${toInsert.length} berhasil, ${invalidCount} gagal/duplikat.`, 'success');
+                    renderAdminTabContent();
+                  } finally {
+                    stopLoading();
+                  }
+                };
+              }
+            } catch (err) {
+              showToast('Gagal membaca file Excel: ' + err.message, 'error');
+            }
+          };
+          reader.readAsBinaryString(file);
+        };
+      };
+
       document.getElementById('btn-add-subject').onclick = () => openSubModal(null);
+      document.getElementById('btn-subject-download-template').onclick = downloadSubjectTemplate;
+      document.getElementById('btn-subject-import-excel').onclick = openSubjectExcelImportModal;
       document.getElementById('sub-page-size').onchange = (e) => {
         state.subjectPageSize = Number(e.target.value) || 10;
         currentPage = 1;
@@ -7779,7 +8070,7 @@
 
       lucide.createIcons();
 
-      document.getElementById('btn-dl-sch-template').onclick = () => {
+      document.getElementById('btn-dl-sch-template').onclick = async () => {
         if (!window.XLSX) {
           showToast('Library Excel belum siap.', 'error');
           return;
@@ -7855,8 +8146,13 @@
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, wsTemplate, 'Template_Jadwal_KBM');
         XLSX.utils.book_append_sheet(wb, wsGuide, 'Petunjuk_&_Referensi');
-        XLSX.writeFile(wb, 'Template_Jadwal_KBM_Guru.xlsx');
-        showToast('Template Excel Jadwal KBM berhasil diunduh.', 'success');
+        try {
+          await downloadWorkbookWithFrozenHeaders(wb, 'Template_Jadwal_KBM_Guru.xlsx', [0]);
+          showToast('Template Excel Jadwal KBM berhasil diunduh.', 'success');
+        } catch (error) {
+          console.error('Gagal menambahkan freeze pane pada template jadwal KBM:', error);
+          showToast('Template gagal dibuat. Periksa koneksi internet lalu coba lagi.', 'error');
+        }
       };
 
       document.getElementById('input-sch-excel-file').onchange = (e) => {
@@ -8037,13 +8333,13 @@
 
       function getFilteredTeachers() {
         const q = (state.qrSearch || state.searchGlobal || '').trim().toLowerCase();
-        return state.teachers.filter(t => {
+        return sortTeachersByCode(state.teachers.filter(t => {
           if (!q) return true;
           const tok = state.qrTokens.find(qr => qr.teacher_id === t.id && qr.is_active) || state.qrTokens.find(qr => qr.teacher_id === t.id);
           return (t.nama_lengkap || '').toLowerCase().includes(q) ||
             (t.kode_guru || '').toLowerCase().includes(q) ||
             (tok?.token || '').toLowerCase().includes(q);
-        });
+        }));
       }
 
       function updateTableContent() {
@@ -8254,7 +8550,7 @@
         </div>
       `;
 
-      document.getElementById('btn-qr-print-batch').onclick = () => printTeacherQrCards(state.teachers.filter(t => t.status === 'aktif'));
+      document.getElementById('btn-qr-print-batch').onclick = () => printTeacherQrCards(sortTeachersByCode(state.teachers.filter(t => t.status === 'aktif')));
 
       document.getElementById('qr-page-size').onchange = (e) => {
         state.qrPageSize = Number(e.target.value) || 10;
@@ -9018,9 +9314,9 @@
       const [y, m] = monthStr.split('-').map(Number);
       const monthName = BULAN_LIST[m - 1] || monthStr;
 
-      const targetTeachers = (state.reportTeacherStatus === 'all')
+      const targetTeachers = sortTeachersByCode((state.reportTeacherStatus === 'all')
         ? state.teachers
-        : state.teachers.filter(t => t.status === 'aktif');
+        : state.teachers.filter(t => t.status === 'aktif'));
 
       // Ambil seluruh rekap absensi KBM pada bulan terpilih
       const monthRecords = state.attendanceRecords.filter(r => (r.tanggal || '').startsWith(monthStr) && (!r.kategori || r.kategori === 'KBM_REGULER'));
@@ -9264,11 +9560,36 @@
         const baris4 = cfg.kop_baris4 ? cfg.kop_baris4.trim() : '';
         const hasLogo = Boolean(cfg.logo_url && cfg.logo_url.trim());
         const jabatanKepala = getJabatanPimpinan(cfg);
+        const statusRincian = new Set(['Terlambat', 'Izin', 'Sakit', 'Tidak Hadir', 'Alpa']);
+        const printDetailRows = recap.rows.flatMap(row => (row.records || [])
+          .filter(rec => statusRincian.has(rec.status))
+          .map(rec => {
+            const sched = state.schedules.find(s => s.id === rec.schedule_id);
+            const sub = state.subjects.find(s => s.id === (rec.subject_id || sched?.subject_id));
+            const cls = state.classes.find(c => c.id === (rec.class_id || sched?.class_id));
+            const jamKe = sched?.jam_ke ?? rec.jam_ke;
+            const jamKeSelesai = sched?.jam_ke_selesai ?? rec.jam_ke_selesai;
+            const sesi = jamKe
+              ? (jamKeSelesai && Number(jamKeSelesai) !== Number(jamKe) ? `Jam ${jamKe}–${jamKeSelesai}` : `Jam ${jamKe}`)
+              : '-';
+
+            return {
+              namaGuru: row.nama_lengkap,
+              tanggalRaw: rec.tanggal || '',
+              tanggal: formatHariTanggalIndo(rec.hari, rec.tanggal),
+              sesi,
+              mapel: sub ? sub.nama_mapel : (rec.nama_tugas || sched?.nama_tugas || 'KBM'),
+              kelas: cls ? cls.nama_kelas : (rec.lokasi || sched?.lokasi || '-'),
+              status: rec.status === 'Alpa' ? 'Tanpa Keterangan' : rec.status,
+              keterangan: rec.catatan_koreksi || '-'
+            };
+          }))
+          .sort((a, b) => `${a.tanggalRaw}${a.namaGuru}${a.sesi}`.localeCompare(`${b.tanggalRaw}${b.namaGuru}${b.sesi}`));
 
         printArea.innerHTML = `
           <style>
             @page {
-              size: A4 portrait;
+              size: A4 landscape;
               margin: 0; /* Menghilangkan otomatis header & footer browser Chrome/Edge */
             }
             @media print {
@@ -9284,7 +9605,7 @@
                 left: 0 !important;
                 top: 0 !important;
                 width: 100% !important;
-                padding: 15mm 15mm !important;
+                padding: 12mm 14mm !important;
                 margin: 0 !important;
                 box-sizing: border-box !important;
               }
@@ -9331,7 +9652,7 @@
               border-collapse: collapse;
               font-size: 11px;
               color: #000000;
-              margin-bottom: 22px;
+              margin-bottom: 16px;
             }
             .tbl-formal th {
               border: 1px solid #000000;
@@ -9357,6 +9678,48 @@
               text-align: center;
               line-height: 1.2;
             }
+            .detail-section {
+              margin-top: 8px;
+              margin-bottom: 18px;
+            }
+            .detail-title {
+              font-size: 11px;
+              font-weight: bold;
+              text-transform: uppercase;
+              letter-spacing: 0.35px;
+              margin-bottom: 5px;
+            }
+            .tbl-detail {
+              width: 100%;
+              border-collapse: collapse;
+              font-size: 10px;
+              color: #000000;
+            }
+            .tbl-detail th {
+              border: 1px solid #000000;
+              background-color: #f1f5f9;
+              padding: 5px 4px;
+              text-align: center;
+              font-weight: bold;
+              line-height: 1.15;
+            }
+            .tbl-detail thead {
+              display: table-header-group;
+            }
+            .tbl-detail tr {
+              page-break-inside: avoid;
+              page-break-after: auto;
+            }
+            .tbl-detail td {
+              border: 1px solid #000000;
+              padding: 4px;
+              line-height: 1.15;
+              vertical-align: top;
+            }
+            .tbl-detail td.center {
+              text-align: center;
+              white-space: nowrap;
+            }
           </style>
 
           <div style="font-family: 'Times New Roman', Times, serif; color: #000000; width: 100%; box-sizing: border-box;">
@@ -9370,9 +9733,9 @@
 
               <div class="kop-content">
                 ${baris1 ? `<p style="font-size: 13px; font-weight: bold; margin: 0; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.15;">${escapeHtml(baris1)}</p>` : ''}
-                ${baris2 ? `<h2 style="font-size: 16.5px; font-weight: 900; margin: 0; text-transform: uppercase; letter-spacing: 0.5px; line-height: 1.15;">${escapeHtml(baris2)}</h2>` : ''}
-                ${baris3 ? `<p style="font-size: 11px; font-weight: bold; margin: 1px 0 0; line-height: 1.15;">${escapeHtml(baris3)}</p>` : ''}
-                ${baris4 ? `<p style="font-size: 10px; margin: 1px 0 0; line-height: 1.15;">${escapeHtml(baris4)}</p>` : ''}
+                ${baris2 ? `<h2 style="font-size: 16.5px; font-weight: 900; margin: 0; letter-spacing: 0.5px; line-height: 1.15;">${escapeHtml(baris2)}</h2>` : ''}
+                ${baris3 ? `<p style="font-size: 11px; font-weight: bold; margin: 1px 0 0; line-height: 1.15; white-space: pre;">${escapeHtml(baris3)}</p>` : ''}
+                ${baris4 ? `<p style="font-size: 10px; margin: 1px 0 0; line-height: 1.15; font-style: italic;">${escapeHtml(baris4)}</p>` : ''}
               </div>
 
               ${hasLogo ? `<div class="kop-spacer"></div>` : ''}
@@ -9412,6 +9775,41 @@
                 `).join('')}
               </tbody>
             </table>
+
+            <!-- RINCIAN STATUS KHUSUS PER SESI -->
+            <div class="detail-section">
+              <div class="detail-title">Rincian Status Khusus per Sesi</div>
+              <table class="tbl-detail">
+                <thead>
+                  <tr>
+                    <th style="width: 30px;">No</th>
+                    <th style="width: 155px;">Nama Guru</th>
+                    <th style="width: 110px;">Hari/Tanggal</th>
+                    <th style="width: 65px;">Sesi</th>
+                    <th style="width: 220px;">Mata Pelajaran</th>
+                    <th style="width: 105px;">Kelas</th>
+                    <th style="width: 90px;">Status</th>
+                    <th style="width: 220px;">Keterangan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${printDetailRows.length === 0
+                    ? `<tr><td colspan="8" style="text-align: center; color: #475569;">Tidak ada status khusus pada periode ini.</td></tr>`
+                    : printDetailRows.map((r, idx) => `
+                      <tr>
+                        <td class="center">${idx + 1}</td>
+                        <td>${escapeHtml(r.namaGuru)}</td>
+                        <td style="text-align: left; white-space: nowrap;">${escapeHtml(r.tanggal)}</td>
+                        <td class="center">${escapeHtml(r.sesi)}</td>
+                        <td>${escapeHtml(r.mapel)}</td>
+                        <td class="center">${escapeHtml(r.kelas)}</td>
+                        <td class="center" style="font-weight: bold;">${escapeHtml(r.status)}</td>
+                        <td>${escapeHtml(r.keterangan)}</td>
+                      </tr>
+                    `).join('')}
+                </tbody>
+              </table>
+            </div>
 
             <!-- PENGESAHAN TANDA TANGAN KEDINASAN (KEPALA SEKOLAH) -->
             <div style="display: flex; justify-content: flex-end; margin-top: 25px; font-size: 11.5px; page-break-inside: avoid; line-height: 1.2;">
