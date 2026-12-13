@@ -289,7 +289,7 @@
     .btn-activate-sy, .btn-edit-sy, .btn-del-sy,
     .btn-edit-sch, .btn-del-sch,
     .btn-single-qr, .btn-single-print, .btn-single-regen,
-    .btn-edit-corr, .btn-del-corr,
+    .btn-edit-corr, .btn-del-corr, .btn-revert-corr,
     .btn-corr-history, .btn-detail-teaching {
       transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1) !important;
       will-change: transform, box-shadow;
@@ -301,7 +301,7 @@
     .btn-activate-sy:hover, .btn-edit-sy:hover, .btn-del-sy:hover,
     .btn-edit-sch:hover, .btn-del-sch:hover,
     .btn-single-qr:hover, .btn-single-print:hover, .btn-single-regen:hover,
-    .btn-edit-corr:hover, .btn-del-corr:hover,
+    .btn-edit-corr:hover, .btn-del-corr:hover, .btn-revert-corr:hover,
     .btn-corr-history:hover, .btn-detail-teaching:hover {
       transform: translateY(-2px) scale(1.08);
       filter: brightness(1.08);
@@ -314,7 +314,7 @@
     .btn-activate-sy:active, .btn-edit-sy:active, .btn-del-sy:active,
     .btn-edit-sch:active, .btn-del-sch:active,
     .btn-single-qr:active, .btn-single-print:active, .btn-single-regen:active,
-    .btn-edit-corr:active, .btn-del-corr:active,
+    .btn-edit-corr:active, .btn-del-corr:active, .btn-revert-corr:active,
     .btn-corr-history:active, .btn-detail-teaching:active {
       transform: translateY(0) scale(0.92);
       filter: brightness(0.95);
@@ -957,7 +957,7 @@
     const firebaseConfig = {
 		apiKey: "AIzaSyCjkuuy2xmQsDCIxYWgFQOLaRsDok_AYe8",
   		authDomain: "absengurumtsru.firebaseapp.com",
-	  	projectId: "absengurumtsru",
+  		projectId: "absengurumtsru",
   		storageBucket: "absengurumtsru.firebasestorage.app",
   		messagingSenderId: "645674327622",
   		appId: "1:645674327622:web:d0e619a4f6ade57864f447"
@@ -1621,6 +1621,64 @@
         }
         await this.getAll();
         return docId;
+      },
+
+      async setDocuments(colName, documents = []) {
+        if (!Array.isArray(documents) || documents.length === 0) return [];
+
+        if (IS_PREVIEW) {
+          const arr = this._getStateArray(colName);
+          documents.forEach(({ id, data }) => {
+            const idx = arr.findIndex(item => item.id === id);
+            if (idx >= 0) arr[idx] = { id, ...data };
+            else arr.push({ id, ...data });
+          });
+          await this.syncPreview();
+          return documents.map(item => item.id);
+        }
+
+        const batch = writeBatch(fbDb);
+        documents.forEach(({ id, data }) => {
+          batch.set(doc(fbDb, colName, id), data, { merge: true });
+        });
+        await batch.commit();
+        await this.getAll();
+        return documents.map(item => item.id);
+      },
+
+      async replaceDocument(colName, docId, data) {
+        if (IS_PREVIEW) {
+          const arr = this._getStateArray(colName);
+          const idx = arr.findIndex(item => item.id === docId);
+          if (idx >= 0) arr[idx] = { id: docId, ...data };
+          else arr.push({ id: docId, ...data });
+          await this.syncPreview();
+          return docId;
+        }
+        await setDoc(doc(fbDb, colName, docId), data);
+        await this.getAll();
+        return docId;
+      },
+
+      async deleteDocuments(colName, docIds = []) {
+        const ids = [...new Set((docIds || []).filter(Boolean))];
+        if (ids.length === 0) return [];
+
+        if (IS_PREVIEW) {
+          const arr = this._getStateArray(colName);
+          ids.forEach(id => {
+            const idx = arr.findIndex(item => item.id === id);
+            if (idx >= 0) arr.splice(idx, 1);
+          });
+          await this.syncPreview();
+          return ids;
+        }
+
+        const batch = writeBatch(fbDb);
+        ids.forEach(id => batch.delete(doc(fbDb, colName, id)));
+        await batch.commit();
+        await this.getAll();
+        return ids;
       },
 
       async addDocument(colName, data) {
@@ -5544,7 +5602,7 @@
               const tok = state.qrTokens.find(q => q.teacher_id === t.id && q.is_active) || state.qrTokens.find(q => q.teacher_id === t.id);
               return `
                 <div style="border: 1.5px solid #2563EB; border-radius: 16px; padding: 14px; text-align: center; page-break-inside: avoid;">
-                  <div style="font-size: 10px; font-weight: 800; color: #2563EB; text-transform: uppercase;">${escapeHtml(cfg.nama_instansi)}</div>
+                  <div style="font-size: 10px; font-weight: 800; color: #2563EB;">${escapeHtml(cfg.nama_instansi)}</div>
                   <div id="print-qr-${t.id}" style="width: 110px; height: 110px; margin: 10px auto;"></div>
                   <div style="font-size: 12px; font-weight: 800; color: #0F172A;">${escapeHtml(t.nama_lengkap)}</div>
                   <div style="font-size: 11px; font-weight: 700; color: #2563EB;">${escapeHtml(t.kode_guru)}</div>
@@ -7473,7 +7531,7 @@
               <div>
                 <label class="block text-xs font-bold text-[#475569] mb-1">Guru *</label>
                 <select id="sch-teacher" required class="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30">
-                  ${state.teachers.filter(t => t.status === 'aktif').map(t => `<option value="${t.id}" ${sch?.teacher_id === t.id ? 'selected' : ''}>${escapeHtml(t.nama_lengkap)}</option>`).join('')}
+                  ${sortTeachersByCode(state.teachers.filter(t => t.status === 'aktif')).map(t => `<option value="${t.id}" ${sch?.teacher_id === t.id ? 'selected' : ''}>${escapeHtml(t.nama_lengkap)}</option>`).join('')}
                 </select>
               </div>
               <div>
@@ -7488,7 +7546,7 @@
               <div>
                 <label class="block text-xs font-bold text-[#475569] mb-1">Mata Pelajaran *</label>
                 <select id="sch-subject" required class="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563EB]/30">
-                  ${state.subjects.filter(s => s.status === 'aktif').map(s => `<option value="${s.id}" ${sch?.subject_id === s.id ? 'selected' : ''}>${escapeHtml(s.nama_mapel)}</option>`).join('')}
+                  ${sortSubjectsByInputOrder(state.subjects.filter(s => s.status === 'aktif')).map(s => `<option value="${s.id}" ${sch?.subject_id === s.id ? 'selected' : ''}>${escapeHtml(s.nama_mapel)}</option>`).join('')}
                 </select>
               </div>
               <div>
@@ -9000,6 +9058,12 @@
               const k = getKategoriInfo(rec.kategori || 'KBM_REGULER');
               const sub = state.subjects.find(s => s.id === rec.subject_id);
               const mapelNama = sub ? sub.nama_mapel : (rec.nama_tugas || k.label || '-');
+              const canRestore = Boolean(rec.koreksi_asal && typeof rec.koreksi_asal === 'object' && rec.koreksi_asal.status);
+              const revertTooltip = canRestore ? 'Batalkan Koreksi & Kembalikan Absensi' : 'Hapus Rekaman Koreksi Lama';
+              const revertIcon = canRestore ? 'rotate-ccw' : 'trash-2';
+              const revertClass = canRestore
+                ? 'bg-[#0F766E] hover:bg-[#115E59]'
+                : 'bg-[#DC2626] hover:bg-[#B91C1C]';
               return `
                 <tr class="hover:bg-[#F8FAFC]/70 transition">
                   <td class="py-3 px-3 sm:px-4 text-center text-[#475569] font-medium">${rowNo}</td>
@@ -9019,9 +9083,14 @@
                     ${escapeHtml(rec.catatan_koreksi || '-')}
                   </td>
                   <td class="py-3 px-3 sm:px-4 text-center whitespace-nowrap">
-                    <button data-edit-corr-tid="${rec.teacher_id}" data-edit-corr-date="${rec.tanggal}" data-edit-corr-st="${rec.status}" data-edit-corr-schid="${rec.schedule_id || ''}" data-tooltip="Ubah Koreksi / Izin" class="btn-edit-corr w-8 h-8 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white inline-flex items-center justify-center shadow-xs active:scale-90 transition">
-                      <i data-lucide="pencil" class="w-4 h-4"></i>
-                    </button>
+                    <div class="inline-flex items-center justify-center gap-1.5">
+                      <button data-edit-corr-tid="${rec.teacher_id}" data-edit-corr-date="${rec.tanggal}" data-edit-corr-st="${rec.status}" data-edit-corr-schid="${rec.schedule_id || ''}" data-tooltip="Ubah Koreksi / Izin" class="btn-edit-corr w-8 h-8 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white inline-flex items-center justify-center shadow-xs active:scale-90 transition">
+                        <i data-lucide="pencil" class="w-4 h-4"></i>
+                      </button>
+                      <button data-revert-corr-id="${rec.id}" data-revert-can-restore="${canRestore ? 'true' : 'false'}" data-tooltip="${revertTooltip}" class="btn-revert-corr w-8 h-8 rounded-lg ${revertClass} text-white inline-flex items-center justify-center shadow-xs active:scale-90 transition">
+                        <i data-lucide="${revertIcon}" class="w-4 h-4"></i>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               `;
@@ -9072,6 +9141,55 @@
               currentStatus: b.dataset.editCorrSt,
               scheduleId: b.dataset.editCorrSchid
             });
+          });
+          tbodyEl.querySelectorAll('.btn-revert-corr').forEach(b => {
+            b.onclick = () => {
+              const rec = state.attendanceRecords.find(item => item.id === b.dataset.revertCorrId);
+              if (!rec) {
+                showToast('Rekaman koreksi tidak ditemukan.', 'error');
+                return;
+              }
+
+              const teacher = state.teachers.find(t => t.id === rec.teacher_id);
+              const canRestore = b.dataset.revertCanRestore === 'true' && rec.koreksi_asal && typeof rec.koreksi_asal === 'object';
+              confirmDialog({
+                title: canRestore ? 'Batalkan Koreksi' : 'Hapus Rekaman Koreksi Lama',
+                message: canRestore
+                  ? `Kembalikan absensi ${teacher?.nama_lengkap || '-'} pada ${formatHariTanggalIndo(rec.hari, rec.tanggal)} ke data sebelum dikoreksi?`
+                  : `Data asal sebelum koreksi untuk ${teacher?.nama_lengkap || '-'} pada ${formatHariTanggalIndo(rec.hari, rec.tanggal)} tidak tersedia. Rekaman koreksi ini akan dihapus dan tidak dapat dipulihkan. Lanjutkan?`,
+                confirmText: canRestore ? 'Ya, Batalkan' : 'Ya, Hapus',
+                danger: !canRestore,
+                icon: canRestore ? 'rotate-ccw' : 'trash-2',
+                onConfirm: async () => {
+                  if (canRestore) {
+                    const restoredData = { ...rec.koreksi_asal };
+                    delete restoredData.id;
+                    delete restoredData.koreksi_asal;
+                    delete restoredData.koreksi_dibuat_at;
+                    await dbAdapter.replaceDocument('attendance_records', rec.id, restoredData);
+                    await recordAuditLog({
+                      aksi: 'REVERT_ATTENDANCE_CORRECTION',
+                      entitas: 'attendance_records',
+                      target_id: rec.id,
+                      detail_perubahan: `Koreksi absensi ${teacher?.nama_lengkap || rec.teacher_id} pada ${rec.tanggal} dikembalikan ke data sebelum koreksi`,
+                      alasan: 'Pembatalan koreksi oleh Admin'
+                    });
+                    showToast('Koreksi dibatalkan dan data absensi sebelumnya dipulihkan.', 'success');
+                  } else {
+                    await dbAdapter.deleteDocument('attendance_records', rec.id);
+                    await recordAuditLog({
+                      aksi: 'DELETE_LEGACY_CORRECTION',
+                      entitas: 'attendance_records',
+                      target_id: rec.id,
+                      detail_perubahan: `Rekaman koreksi lama ${teacher?.nama_lengkap || rec.teacher_id} pada ${rec.tanggal} dihapus`,
+                      alasan: 'Data asal sebelum koreksi tidak tersedia'
+                    });
+                    showToast('Rekaman koreksi lama berhasil dihapus.', 'success');
+                  }
+                  renderAdminTabContent();
+                }
+              });
+            };
           });
         }
 
@@ -9166,7 +9284,7 @@
             <div>
               <label class="block text-xs font-bold text-[#475569] mb-1">Pilih Guru *</label>
               <select id="corr-teacher" required class="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] text-xs font-semibold">
-                ${state.teachers.filter(t => t.status === 'aktif').map(t => `<option value="${t.id}" ${t.id === teacherId ? 'selected' : ''}>${escapeHtml(t.nama_lengkap)}</option>`).join('')}
+                ${sortTeachersByCode(state.teachers.filter(t => t.status === 'aktif')).map(t => `<option value="${t.id}" ${t.id === teacherId ? 'selected' : ''}>${escapeHtml(t.nama_lengkap)}</option>`).join('')}
               </select>
             </div>
 
@@ -9214,7 +9332,7 @@
         if (duties.length === 0) {
           selDuty.innerHTML = `<option value="">Tidak Ada Jadwal</option>`;
         } else {
-          selDuty.innerHTML = duties.map(d => {
+          const sessionOptions = duties.map(d => {
             const sub = state.subjects.find(s => s.id === d.subject_id);
             const cls = state.classes.find(c => c.id === d.class_id);
             const title = sub ? sub.nama_mapel : (d.nama_tugas || 'KBM');
@@ -9227,6 +9345,7 @@
             const isSel = selectedSchId ? d.id === selectedSchId : false;
             return `<option value="${d.id}" ${isSel ? 'selected' : ''}>${jamLabel} · ${title} · ${loc}</option>`;
           }).join('');
+          selDuty.innerHTML = `${sessionOptions}<option value="__ALL_SCHEDULES__">Semua sesi mengajar hari ini</option>`;
         }
         initCustomSelects(selDuty.closest('.custom-select-wrapper')?.parentNode || selDuty.parentNode);
       }
@@ -9255,50 +9374,82 @@
           const wibDayIdx = new Date(dObj.getTime() + 7 * 3600 * 1000).getUTCDay();
           const hariName = HARI_LIST[wibDayIdx];
 
-          const targetSched = state.schedules.find(s => s.id === targetSchId) || getFirstScheduleForTeacherOnDay(tid, hariName);
-          const recId = targetSched ? `${tid}_${targetSched.id}_${dt}` : `${tid}_${dt}`;
-          const existing = state.attendanceRecords.find(r => r.id === recId || (r.teacher_id === tid && r.schedule_id === targetSched?.id && r.tanggal === dt));
-          const oldStatus = existing ? existing.status : 'Belum Tercatat';
-
-          const sub = targetSched ? state.subjects.find(s => s.id === targetSched.subject_id) : null;
-          const cls = targetSched ? state.classes.find(c => c.id === targetSched.class_id) : null;
-          const kat = targetSched?.kategori || 'KBM_REGULER';
-          const katInfo = getKategoriInfo(kat);
-          const taskName = targetSched?.nama_tugas || (sub ? sub.nama_mapel : katInfo.label);
-          const taskLoc = targetSched?.lokasi || (cls ? cls.nama_kelas : '-');
-
-          const payload = {
-            teacher_id: tid,
-            schedule_id: targetSched?.id || '',
-            kategori: kat,
-            nama_tugas: taskName,
-            lokasi: taskLoc,
-            tanggal: dt,
-            hari: hariName,
-            jadwal_jam_mulai: existing?.jadwal_jam_mulai || targetSched?.jam_mulai || '-',
-            jadwal_jam_selesai: existing?.jadwal_jam_selesai || targetSched?.jam_selesai || '-',
-            subject_id: existing?.subject_id || targetSched?.subject_id || '',
-            class_id: existing?.class_id || targetSched?.class_id || '',
-            waktu_absensi: existing?.waktu_absensi || getJakartaNow().timeFull,
-            status: newStatus,
-            metode: 'ADMIN_ENTRY',
-            device_info: getDeviceSummary(),
-            catatan_koreksi: reason
-          };
-
-          await dbAdapter.setDocument('attendance_records', recId, payload);
-
           const tch = state.teachers.find(t => t.id === tid);
+          const isAllSchedules = targetSchId === '__ALL_SCHEDULES__';
+          const allDuties = getTodaySchedulesForTeacher(tid, hariName);
+          const targetSched = state.schedules.find(s => s.id === targetSchId) || getFirstScheduleForTeacherOnDay(tid, hariName);
+          const schedulesToCorrect = isAllSchedules ? allDuties : [targetSched];
+
+          if (isAllSchedules && schedulesToCorrect.length === 0) {
+            showToast('Guru tersebut tidak memiliki sesi mengajar pada tanggal yang dipilih.', 'warning');
+            return;
+          }
+
+          const recordsToSave = schedulesToCorrect.map(sched => {
+            const recId = sched ? `${tid}_${sched.id}_${dt}` : `${tid}_${dt}`;
+            const existing = state.attendanceRecords.find(r => r.id === recId || (r.teacher_id === tid && r.schedule_id === sched?.id && r.tanggal === dt));
+            const sub = sched ? state.subjects.find(s => s.id === sched.subject_id) : null;
+            const cls = sched ? state.classes.find(c => c.id === sched.class_id) : null;
+            const kat = sched?.kategori || 'KBM_REGULER';
+            const katInfo = getKategoriInfo(kat);
+            const taskName = sched?.nama_tugas || (sub ? sub.nama_mapel : katInfo.label);
+            const taskLoc = sched?.lokasi || (cls ? cls.nama_kelas : '-');
+            let koreksiAsal = null;
+            if (existing && Object.prototype.hasOwnProperty.call(existing, 'koreksi_asal')) {
+              koreksiAsal = existing.koreksi_asal;
+            } else if (existing) {
+              koreksiAsal = { ...existing };
+              delete koreksiAsal.id;
+              delete koreksiAsal.koreksi_asal;
+              delete koreksiAsal.koreksi_dibuat_at;
+            }
+
+            return {
+              id: recId,
+              oldStatus: existing ? existing.status : 'Belum Tercatat',
+              taskName,
+              data: {
+                teacher_id: tid,
+                schedule_id: sched?.id || '',
+                kategori: kat,
+                nama_tugas: taskName,
+                lokasi: taskLoc,
+                tanggal: dt,
+                hari: hariName,
+                jadwal_jam_mulai: existing?.jadwal_jam_mulai || sched?.jam_mulai || '-',
+                jadwal_jam_selesai: existing?.jadwal_jam_selesai || sched?.jam_selesai || '-',
+                subject_id: existing?.subject_id || sched?.subject_id || '',
+                class_id: existing?.class_id || sched?.class_id || '',
+                waktu_absensi: existing?.waktu_absensi || getJakartaNow().timeFull,
+                status: newStatus,
+                metode: 'ADMIN_ENTRY',
+                device_info: getDeviceSummary(),
+                catatan_koreksi: reason,
+                koreksi_asal: koreksiAsal,
+                koreksi_dibuat_at: getJakartaNow().isoTimestamp
+              }
+            };
+          });
+
+          await dbAdapter.setDocuments('attendance_records', recordsToSave);
+
           await recordAuditLog({
             aksi: 'ATTENDANCE_CORRECTION',
             entitas: 'attendance_records',
-            target_id: recId,
-            detail_perubahan: `Koreksi status [${katInfo.label} - ${taskName}] ${tch?.nama_lengkap || tid} pada ${dt}: [${oldStatus}] -> [${newStatus}]`,
+            target_id: isAllSchedules ? `${tid}_${dt}_ALL` : recordsToSave[0].id,
+            detail_perubahan: isAllSchedules
+              ? `Koreksi massal ${tch?.nama_lengkap || tid} pada ${dt}: status [${newStatus}] diterapkan ke ${recordsToSave.length} sesi (${recordsToSave.map(item => item.taskName).join(', ')})`
+              : `Koreksi status [${recordsToSave[0].taskName}] ${tch?.nama_lengkap || tid} pada ${dt}: [${recordsToSave[0].oldStatus}] -> [${newStatus}]`,
             alasan: reason
           });
 
           closeModal();
-          showToast('Koreksi absensi berhasil disimpan & dicatat di Audit Log.', 'success');
+          showToast(
+            isAllSchedules
+              ? `Koreksi berhasil diterapkan ke ${recordsToSave.length} sesi dan dicatat di Audit Log.`
+              : 'Koreksi absensi berhasil disimpan & dicatat di Audit Log.',
+            'success'
+          );
           renderAdminTabContent();
         } finally {
           stopLoading();
@@ -9590,7 +9741,7 @@
           <style>
             @page {
               size: A4 landscape;
-              margin: 0; /* Menghilangkan otomatis header & footer browser Chrome/Edge */
+              margin: 6mm 14mm;
             }
             @media print {
               html, body {
@@ -9605,7 +9756,7 @@
                 left: 0 !important;
                 top: 0 !important;
                 width: 100% !important;
-                padding: 12mm 14mm !important;
+                padding: 0 !important;
                 margin: 0 !important;
                 box-sizing: border-box !important;
               }
@@ -9654,6 +9805,13 @@
               color: #000000;
               margin-bottom: 16px;
             }
+            .tbl-formal thead {
+              display: table-header-group;
+            }
+            .tbl-formal tr {
+              page-break-inside: avoid;
+              break-inside: avoid;
+            }
             .tbl-formal th {
               border: 1px solid #000000;
               background-color: #f1f5f9;
@@ -9682,6 +9840,11 @@
               margin-top: 8px;
               margin-bottom: 18px;
             }
+            .detail-section.continuation-section {
+              page-break-before: always;
+              break-before: page;
+              margin-top: 0;
+            }
             .detail-title {
               font-size: 11px;
               font-weight: bold;
@@ -9708,6 +9871,7 @@
             }
             .tbl-detail tr {
               page-break-inside: avoid;
+              break-inside: avoid;
               page-break-after: auto;
             }
             .tbl-detail td {
@@ -9776,43 +9940,43 @@
               </tbody>
             </table>
 
-            <!-- RINCIAN STATUS KHUSUS PER SESI -->
-            <div class="detail-section">
-              <div class="detail-title">Rincian Status Khusus per Sesi</div>
-              <table class="tbl-detail">
-                <thead>
-                  <tr>
-                    <th style="width: 30px;">No</th>
-                    <th style="width: 155px;">Nama Guru</th>
-                    <th style="width: 110px;">Hari/Tanggal</th>
-                    <th style="width: 65px;">Sesi</th>
-                    <th style="width: 220px;">Mata Pelajaran</th>
-                    <th style="width: 105px;">Kelas</th>
-                    <th style="width: 90px;">Status</th>
-                    <th style="width: 220px;">Keterangan</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${printDetailRows.length === 0
-                    ? `<tr><td colspan="8" style="text-align: center; color: #475569;">Tidak ada status khusus pada periode ini.</td></tr>`
-                    : printDetailRows.map((r, idx) => `
-                      <tr>
-                        <td class="center">${idx + 1}</td>
-                        <td>${escapeHtml(r.namaGuru)}</td>
-                        <td style="text-align: left; white-space: nowrap;">${escapeHtml(r.tanggal)}</td>
-                        <td class="center">${escapeHtml(r.sesi)}</td>
-                        <td>${escapeHtml(r.mapel)}</td>
-                        <td class="center">${escapeHtml(r.kelas)}</td>
-                        <td class="center" style="font-weight: bold;">${escapeHtml(r.status)}</td>
-                        <td>${escapeHtml(r.keterangan)}</td>
-                      </tr>
-                    `).join('')}
-                </tbody>
-              </table>
-            </div>
+            ${printDetailRows.length > 0 ? `
+              <!-- RINCIAN STATUS KHUSUS PER SESI -->
+              <div class="detail-section continuation-section">
+                <div class="detail-title">Rincian Status Khusus per Sesi</div>
+                <table class="tbl-detail">
+                  <thead>
+                    <tr>
+                      <th style="width: 30px;">No</th>
+                      <th style="width: 155px;">Nama Guru</th>
+                      <th style="width: 110px;">Hari/Tanggal</th>
+                      <th style="width: 65px;">Sesi</th>
+                      <th style="width: 220px;">Mata Pelajaran</th>
+                      <th style="width: 105px;">Kelas</th>
+                      <th style="width: 90px;">Status</th>
+                      <th style="width: 220px;">Keterangan</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${printDetailRows.map((r, idx) => `
+                        <tr>
+                          <td class="center">${idx + 1}</td>
+                          <td>${escapeHtml(r.namaGuru)}</td>
+                          <td style="text-align: left; white-space: nowrap;">${escapeHtml(r.tanggal)}</td>
+                          <td class="center">${escapeHtml(r.sesi)}</td>
+                          <td>${escapeHtml(r.mapel)}</td>
+                          <td class="center">${escapeHtml(r.kelas)}</td>
+                          <td class="center" style="font-weight: bold;">${escapeHtml(r.status)}</td>
+                          <td>${escapeHtml(r.keterangan)}</td>
+                        </tr>
+                      `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : ''}
 
             <!-- PENGESAHAN TANDA TANGAN KEDINASAN (KEPALA SEKOLAH) -->
-            <div style="display: flex; justify-content: flex-end; margin-top: 25px; font-size: 11.5px; page-break-inside: avoid; line-height: 1.2;">
+            <div class="signature-block" style="display: flex; justify-content: flex-end; margin-top: 25px; font-size: 11.5px; page-break-inside: avoid; break-inside: avoid; line-height: 1.2;">
               <div style="text-align: center; width: 250px;">
                 <p style="margin: 0;">${getJakartaNow().hari}, ${getJakartaNow().formattedDate}</p>
                 <p style="margin: 2px 0 0; font-weight: bold;">${escapeHtml(jabatanKepala)}</p>
