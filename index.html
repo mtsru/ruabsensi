@@ -1019,7 +1019,7 @@
       'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'
     ];
 
-    // Master 7 Kategori Peran/Tugas Guru dalam Sistem
+    // Aplikasi HadirGuru saat ini khusus untuk absensi KBM.
     const KATEGORI_TUGAS = {
       KBM_REGULER: {
         id: 'KBM_REGULER',
@@ -1028,59 +1028,19 @@
         icon: 'book-open',
         color: '#2563EB',
         badgeClass: 'bg-[#EFF6FF] text-[#2563EB]'
-      },
-      GURU_PIKET: {
-        id: 'GURU_PIKET',
-        label: 'Guru Piket',
-        shortLabel: 'Piket',
-        icon: 'shield-alert',
-        color: '#F59E0B',
-        badgeClass: 'bg-[#FDF5E6] text-[#B45309]'
-      },
-      TAHFIDZ: {
-        id: 'TAHFIDZ',
-        label: 'Guru Tahfidz',
-        shortLabel: 'Tahfidz',
-        icon: 'book-marked',
-        color: '#10B981',
-        badgeClass: 'bg-[#E7F7F0] text-[#047857]'
-      },
-      SOROGAN: {
-        id: 'SOROGAN',
-        label: 'Sorogan Kitab',
-        shortLabel: 'Sorogan',
-        icon: 'scroll-text',
-        color: '#0284C7',
-        badgeClass: 'bg-[#E0F2FE] text-[#0369A1]'
-      },
-      PEMBINA_OSIS: {
-        id: 'PEMBINA_OSIS',
-        label: 'Pembina OSIS',
-        shortLabel: 'OSIS',
-        icon: 'award',
-        color: '#8B5CF6',
-        badgeClass: 'bg-[#F3E8FF] text-[#6D28D9]'
-      },
-      PEMBINA_EKSKUL: {
-        id: 'PEMBINA_EKSKUL',
-        label: 'Pembina Ekskul',
-        shortLabel: 'Ekskul',
-        icon: 'trophy',
-        color: '#EC4899',
-        badgeClass: 'bg-[#FCE7F3] text-[#BE185D]'
-      },
-      KEGIATAN_JUMAT: {
-        id: 'KEGIATAN_JUMAT',
-        label: 'Kegiatan Jumat',
-        shortLabel: 'Jumat',
-        icon: 'sun-medium',
-        color: '#14B8A6',
-        badgeClass: 'bg-[#CCFBF1] text-[#0F766E]'
       }
     };
 
-    function getKategoriInfo(katId) {
-      return KATEGORI_TUGAS[katId] || KATEGORI_TUGAS.KBM_REGULER;
+    function getKategoriInfo() {
+      return KATEGORI_TUGAS.KBM_REGULER;
+    }
+
+    // Data lama yang mungkin memiliki kategori lain tetap dipertahankan di
+    // Firestore, tetapi seluruh alur aplikasi HadirGuru memperlakukannya
+    // sebagai absensi KBM. Tidak ada data lama yang dihapus oleh normalisasi
+    // ini.
+    function normalizeKbmEntity(item) {
+      return item ? { ...item, kategori: 'KBM_REGULER' } : item;
     }
 
     // Opsional simulasi jam server untuk pengujian skenario Hadir/Terlambat/Lewat Batas
@@ -1521,8 +1481,8 @@
           state.classes = store.classes || [];
           state.teachers = store.teachers || [];
           state.qrTokens = store.qrTokens || [];
-          state.schedules = store.schedules || [];
-          state.attendanceRecords = store.attendanceRecords || [];
+          state.schedules = (store.schedules || []).map(normalizeKbmEntity);
+          state.attendanceRecords = (store.attendanceRecords || []).map(normalizeKbmEntity);
           state.auditLogs = store.auditLogs || [];
           return;
         }
@@ -1550,7 +1510,7 @@
         state.subjects = subSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         state.classes = clsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
         state.teachers = tSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-        state.schedules = schSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+        state.schedules = schSnap.docs.map(d => normalizeKbmEntity({ id: d.id, ...d.data() }));
 
         // Data sensitif/administratif hanya dimuat setelah Admin terverifikasi.
         state.qrTokens = [];
@@ -1564,7 +1524,7 @@
           ]);
 
           state.qrTokens = qrSnap.docs.map(d => ({ id: d.id, ...d.data() }));
-          state.attendanceRecords = attSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+          state.attendanceRecords = attSnap.docs.map(d => normalizeKbmEntity({ id: d.id, ...d.data() }));
           state.attendanceRecords = (state.attendanceRecords || []).filter(
             r => !(r.tanggal === '2026-11-22' && (r.id.startsWith('tch_01_sch_01_') || r.id.startsWith('tch_02_sch_03_') || r.hari === 'Senin'))
           );
@@ -2034,7 +1994,7 @@
           aksi: 'AUTO_SETUP_DATABASE',
           entitas: 'system',
           target_id: 'global_config',
-          detail_perubahan: 'Inisialisasi database HadirGuru (Multi-Peran: KBM, Piket, Tahfidz, Sorogan, OSIS, Ekskul, Jumat)',
+          detail_perubahan: 'Inisialisasi database HadirGuru untuk absensi KBM',
           alasan: 'Setup pertama kali aplikasi',
           device_info: getDeviceSummary()
         }
@@ -3853,7 +3813,6 @@
               includeAdminData: isAdminRole(),
               includeCorrectionData: isAdminRole() || isPiketRole()
             });
-            if (isAdminRole()) await dbAdapter.syncPublicTeacherIndex();
             await recordAuditLog({
               actor: state.userProfile?.displayName || cred.user.email,
               aksi: isPiketRole() ? 'PIKET_LOGIN' : 'ADMIN_LOGIN',
@@ -5105,12 +5064,19 @@
       const colorMap = {
         'Hadir': 'text-emerald-600',
         'Tidak Hadir': 'text-rose-600',
+        'Tanpa Keterangan': 'text-rose-600',
         'Izin': 'text-amber-500',
         'Sakit': 'text-amber-500',
         'Belum Absen': 'text-[#94A3B8]'
       };
       const colorClass = colorMap[status] || 'text-[#94A3B8]';
       return `<span class="text-xs font-semibold ${colorClass} whitespace-nowrap">${escapeHtml(status)}</span>`;
+    }
+
+    function getStatusDisplayLabel(status) {
+      return ['Tidak Hadir', 'Tanpa Keterangan', 'Alpa'].includes(status)
+        ? 'Tanpa Keterangan'
+        : status;
     }
 
     function renderInteractiveCalendar() {
@@ -9210,7 +9176,7 @@
                     <span class="font-semibold text-[#0F172A]">${escapeHtml(mapelNama)}</span>
                   </td>
                   <td class="py-3 px-3 sm:px-4">
-                    ${renderStatusBadge(rec.status, rec.menit_terlambat || 0, Boolean(rec.is_dispensasi))}
+                    ${renderStatusBadge(getStatusDisplayLabel(rec.status), rec.menit_terlambat || 0, Boolean(rec.is_dispensasi))}
                   </td>
                   <td class="py-3 px-3 sm:px-4 text-[#475569]">
                     ${escapeHtml(rec.catatan_koreksi || '-')}
@@ -9404,6 +9370,17 @@
     }
 
     function openCorrectionModal({ teacherId = '', tanggal = getJakartaNow().dateStr, currentStatus = 'Belum Absen', scheduleId = '' } = {}) {
+      const correctionStatusOptions = [
+        { value: 'Hadir', label: 'Hadir' },
+        { value: 'Terlambat', label: 'Terlambat' },
+        { value: 'Izin', label: 'Izin' },
+        { value: 'Sakit', label: 'Sakit' },
+        // Label dibuat lebih baku untuk pengguna, tetapi nilai internal tetap
+        // Tidak Hadir agar Rules, dashboard, dan rekap tetap konsisten.
+        { value: 'Tidak Hadir', label: 'Tanpa Keterangan' }
+      ];
+      const normalizedCurrentStatus = currentStatus === 'Tanpa Keterangan' ? 'Tidak Hadir' : currentStatus;
+
       openModal(`
         <div class="p-6">
           <div class="flex items-center justify-between mb-4">
@@ -9429,7 +9406,7 @@
               <div>
                 <label class="block text-xs font-bold text-[#475569] mb-1">Status Kehadiran Baru *</label>
                 <select id="corr-status" required class="w-full px-3.5 py-2.5 rounded-xl bg-[#F8FAFC] text-xs font-bold">
-                  ${['Hadir', 'Terlambat', 'Izin', 'Sakit', 'Tidak Hadir'].map(st => `<option value="${st}" ${st === currentStatus ? 'selected' : ''}>${st}</option>`).join('')}
+                  ${correctionStatusOptions.map(option => `<option value="${option.value}" ${option.value === normalizedCurrentStatus ? 'selected' : ''}>${option.label}</option>`).join('')}
                 </select>
               </div>
             </div>
@@ -9549,10 +9526,13 @@
                 lokasi: taskLoc,
                 tanggal: dt,
                 hari: hariName,
-                jadwal_jam_mulai: existing?.jadwal_jam_mulai || sched?.jam_mulai || '-',
-                jadwal_jam_selesai: existing?.jadwal_jam_selesai || sched?.jam_selesai || '-',
-                subject_id: existing?.subject_id || sched?.subject_id || '',
-                class_id: existing?.class_id || sched?.class_id || '',
+                // Saat koreksi, jadwal aktif menjadi sumber kebenaran. Data
+                // absensi lama hanya dipakai sebagai fallback untuk koreksi
+                // harian yang memang tidak memiliki sesi mengajar.
+                jadwal_jam_mulai: sched?.jam_mulai || existing?.jadwal_jam_mulai || '-',
+                jadwal_jam_selesai: sched?.jam_selesai || existing?.jadwal_jam_selesai || '-',
+                subject_id: sched?.subject_id || existing?.subject_id || '',
+                class_id: sched?.class_id || existing?.class_id || '',
                 waktu_absensi: existing?.waktu_absensi || getJakartaNow().timeFull,
                 status: newStatus,
                 metode: 'ADMIN_ENTRY',
@@ -9566,15 +9546,23 @@
 
           await dbAdapter.setDocuments('attendance_records', recordsToSave);
 
-          await recordAuditLog({
-            aksi: 'ATTENDANCE_CORRECTION',
-            entitas: 'attendance_records',
-            target_id: isAllSchedules ? `${tid}_${dt}_ALL` : recordsToSave[0].id,
-            detail_perubahan: isAllSchedules
-              ? `Koreksi massal ${tch?.nama_lengkap || tid} pada ${dt}: status [${newStatus}] diterapkan ke ${recordsToSave.length} sesi (${recordsToSave.map(item => item.taskName).join(', ')})`
-              : `Koreksi status [${recordsToSave[0].taskName}] ${tch?.nama_lengkap || tid} pada ${dt}: [${recordsToSave[0].oldStatus}] -> [${newStatus}]`,
-            alasan: reason
-          });
+          try {
+            await recordAuditLog({
+              aksi: 'ATTENDANCE_CORRECTION',
+              entitas: 'attendance_records',
+              target_id: isAllSchedules ? `${tid}_${dt}_ALL` : recordsToSave[0].id,
+              detail_perubahan: isAllSchedules
+                ? `Koreksi massal ${tch?.nama_lengkap || tid} pada ${dt}: status [${newStatus}] diterapkan ke ${recordsToSave.length} sesi (${recordsToSave.map(item => item.taskName).join(', ')})`
+                : `Koreksi status [${recordsToSave[0].taskName}] ${tch?.nama_lengkap || tid} pada ${dt}: [${recordsToSave[0].oldStatus}] -> [${newStatus}]`,
+              alasan: reason
+            });
+          } catch (auditError) {
+            console.error('Koreksi tersimpan tetapi Audit Log gagal dicatat:', auditError);
+            closeModal();
+            showToast('Koreksi berhasil disimpan, tetapi gagal dicatat ke Audit Log.', 'warning');
+            renderAdminTabContent();
+            return;
+          }
 
           closeModal();
           showToast(
@@ -9584,6 +9572,15 @@
             'success'
           );
           renderAdminTabContent();
+        } catch (error) {
+          console.error('Gagal menyimpan koreksi absensi:', error);
+          const isPermissionError = error?.code === 'permission-denied';
+          showToast(
+            isPermissionError
+              ? 'Koreksi ditolak. Pastikan akun Guru Piket aktif dan data jadwal sesuai.'
+              : (error?.message || 'Koreksi absensi gagal disimpan.'),
+            'error'
+          );
         } finally {
           stopLoading();
         }
@@ -9629,7 +9626,7 @@
             izin++;
           } else if (r.status === 'Sakit') {
             sakit++;
-          } else if (r.status === 'Tidak Hadir' || r.status === 'Alpa') {
+          } else if (r.status === 'Tidak Hadir' || r.status === 'Tanpa Keterangan' || r.status === 'Alpa') {
             tidakHadir++;
           }
         });
@@ -9844,7 +9841,7 @@
         const baris4 = cfg.kop_baris4 ? cfg.kop_baris4.trim() : '';
         const hasLogo = Boolean(cfg.logo_url && cfg.logo_url.trim());
         const jabatanKepala = getJabatanPimpinan(cfg);
-        const statusRincian = new Set(['Terlambat', 'Izin', 'Sakit', 'Tidak Hadir', 'Alpa']);
+        const statusRincian = new Set(['Terlambat', 'Izin', 'Sakit', 'Tidak Hadir', 'Tanpa Keterangan', 'Alpa']);
         const printDetailRows = recap.rows.flatMap(row => (row.records || [])
           .filter(rec => statusRincian.has(rec.status))
           .map(rec => {
@@ -9864,7 +9861,9 @@
               sesi,
               mapel: sub ? sub.nama_mapel : (rec.nama_tugas || sched?.nama_tugas || 'KBM'),
               kelas: cls ? cls.nama_kelas : (rec.lokasi || sched?.lokasi || '-'),
-              status: rec.status === 'Alpa' ? 'Tanpa Keterangan' : rec.status,
+              status: ['Tidak Hadir', 'Tanpa Keterangan', 'Alpa'].includes(rec.status)
+                ? 'Tanpa Keterangan'
+                : rec.status,
               keterangan: rec.catatan_koreksi || '-'
             };
           }))
@@ -11187,7 +11186,6 @@
                   includeAdminData: isAdminRole(),
                   includeCorrectionData: isAdminRole() || isPiketRole()
                 });
-                if (isAdminRole()) await dbAdapter.syncPublicTeacherIndex();
                 state.authReady = true;
 
                 const parsedLocation = parseAppLocation();
