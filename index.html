@@ -539,13 +539,29 @@
       input[type="number"],
       input[type="date"],
       input[type="time"],
+      input[type="month"],
+      input[type="search"],
       input[type="email"],
       input[type="password"],
       textarea,
       select:not([data-no-custom]),
       .custom-select-trigger {
+        border-width: 1px !important;
+        border-style: solid !important;
         border-color: #CBD5E1 !important;
         transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+      }
+
+      /* Tombol sekunder/modal seperti Batal dan Tutup */
+      button.bg-\[\#F8FAFC\] {
+        border-width: 1px !important;
+        border-style: solid !important;
+        border-color: #CBD5E1 !important;
+        transition: border-color 150ms ease, background-color 150ms ease, color 150ms ease;
+      }
+
+      button.bg-\[\#F8FAFC\]:hover {
+        border-color: #94A3B8 !important;
       }
 
       /* Hover Feedback pada Form */
@@ -554,6 +570,8 @@
       input[type="number"]:hover,
       input[type="date"]:hover,
       input[type="time"]:hover,
+      input[type="month"]:hover,
+      input[type="search"]:hover,
       input[type="email"]:hover,
       input[type="password"]:hover,
       textarea:hover,
@@ -567,6 +585,8 @@
       input[type="number"]:focus,
       input[type="date"]:focus,
       input[type="time"]:focus,
+      input[type="month"]:focus,
+      input[type="search"]:focus,
       input[type="email"]:focus,
       input[type="password"]:focus,
       textarea:focus,
@@ -803,6 +823,8 @@
       html.dark input[type="number"],
       html.dark input[type="date"],
       html.dark input[type="time"],
+      html.dark input[type="month"],
+      html.dark input[type="search"],
       html.dark input[type="email"],
       html.dark input[type="password"],
       html.dark textarea,
@@ -810,7 +832,19 @@
       html.dark .custom-select-trigger {
         background-color: #172133 !important;
         color: #F8FAFC !important;
+        border-width: 1px !important;
+        border-style: solid !important;
         border-color: #2D3D56 !important;
+      }
+
+      html.dark button.bg-\[\#F8FAFC\] {
+        border-width: 1px !important;
+        border-style: solid !important;
+        border-color: #475569 !important;
+      }
+
+      html.dark button.bg-\[\#F8FAFC\]:hover {
+        border-color: #64748B !important;
       }
 
       html.dark input:hover,
